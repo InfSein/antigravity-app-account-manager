@@ -14,14 +14,16 @@ const { DAEMON_PID_FILE } = require('./src/constants');
 
 const SOURCE_DIR = __dirname;
 const TARGET_DIR = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-account-manager');
+const IGNORE_COPY_NAMES = new Set(['node_modules', '.git', '.workbuddy', '.idea', 'scratch']);
 
 function copyRecursive(src, dest) {
   if (!fs.existsSync(src)) return;
+  if (path.resolve(src) === path.resolve(dest)) return;
   const stat = fs.statSync(src);
   if (stat.isDirectory()) {
     if (!fs.existsSync(dest)) fs.mkdirSync(dest, { recursive: true });
     for (const item of fs.readdirSync(src)) {
-      if (item === 'node_modules' || item === '.git') continue;
+      if (IGNORE_COPY_NAMES.has(item) || item.endsWith('.tmp') || item.endsWith('.log')) continue;
       copyRecursive(path.join(src, item), path.join(dest, item));
     }
   } else {

@@ -1,14 +1,31 @@
 /**
- * CDP 远程注入与双向通信管理模块 (带详细执行日志与语言服务状态同步)
+ * CDP 远程注入与双向通信管理模块 (带详细执行日志、配置持久化与启动静默检查更新)
  */
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
-const { DEVTOOLS_PORT_FILE, BRIDGE_NAME, AGY_CONFIG_DIR, LOG_FILE } = require('./constants');
-const { initAccountStore, getPublicAccounts, removeAccount, upsertAccount, ensureAccountsAvatars } = require('./account_store');
+const { spawn } = require('child_process');
+const {
+  DEVTOOLS_PORT_FILE,
+  BRIDGE_NAME,
+  AGY_CONFIG_DIR,
+  LOG_FILE,
+  PLUGIN_INSTALL_DIR,
+  REPO_URL
+} = require('./constants');
+const {
+  initAccountStore,
+  getPublicAccounts,
+  removeAccount,
+  upsertAccount,
+  ensureAccountsAvatars
+} = require('./account_store');
 const { switchAccount } = require('./account_switcher');
 const { startOAuthFlow } = require('./oauth_service');
 const { getClientInjectionScript } = require('./ui_script');
+const { loadConfig, saveConfig } = require('./config_store');
+const { normalizeLang } = require('./i18n');
+const { checkForUpdates, performUpdate, getLocalVersion } = require('./updater');
 
 function log(msg) {
   const str = `[${new Date().toISOString()}] [CDP] ${msg}\n`;
@@ -28,7 +45,88 @@ class CdpInjector {
     this.pendingCdp = new Map();
     this.activePort = null;
     this.reconnectTimer = null;
+    this.startupUpdateTimer = null;
     this.isConnecting = false;
+    this.hasScheduledUpdateCheck = false;
+    this.newDocScriptId = null;
+    this.updateState = {
+      checked: false,
+      hasUpdate: false,
+      localVersion: getLocalVersion(),
+      latestVersion: '',
+      isDismissed: false,
+      releaseUrl: REPO_URL
+    };
+  }
+
+  getPublicUpdateState() {
+    return { ...this.updateState };
+  }
+
+  getInjectionCode() {
+    const cfg = loadConfig();
+    return getClientInjectionScript({
+      lang: cfg.language,
+      updateInfo: this.getPublicUpdateState()
+    });
+  }
+
+  async refreshNewDocumentScript() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      if (this.newDocScriptId) {
+        await this.sendCdpCommand('Page.removeScriptToEvaluateOnNewDocument', {
+          identifier: this.newDocScriptId
+        }).catch(() => {});
+        this.newDocScriptId = null;
+      }
+      const res = await this.sendCdpCommand('Page.addScriptToEvaluateOnNewDocument', {
+        source: this.getInjectionCode()
+      });
+      if (res && res.identifier) {
+        this.newDocScriptId = res.identifier;
+      }
+    } catch {}
+  }
+
+  scheduleStartupUpdateCheck() {
+    if (this.hasScheduledUpdateCheck) return;
+    this.hasScheduledUpdateCheck = true;
+    // 延迟 2.5s 静默发起，避免阻塞启动阶段主渲染连接
+    this.startupUpdateTimer = setTimeout(() => {
+      this.startupUpdateTimer = null;
+      this.runSilentStartupUpdateCheck();
+    }, 2500);
+  }
+
+  async runSilentStartupUpdateCheck() {
+    try {
+      log('启动静默检查更新...');
+      const res = await checkForUpdates({ timeoutMs: 8000 });
+      if (!res.ok) {
+        log(`静默检查更新跳过/失败: ${res.error || 'unknown'}`);
+        return;
+      }
+
+      this.updateState = {
+        checked: true,
+        hasUpdate: !!res.hasUpdate,
+        localVersion: res.localVersion,
+        latestVersion: res.latestVersion,
+        isDismissed: !!res.isDismissed,
+        releaseUrl: res.releaseUrl || REPO_URL
+      };
+      log(`静默检查更新完成: local=${res.localVersion}, remote=${res.latestVersion}, hasUpdate=${res.hasUpdate}, dismissed=${res.isDismissed}`);
+
+      await this.refreshNewDocumentScript();
+      if (this.ws && this.ws.readyState === WebSocket.OPEN && res.hasUpdate && !res.isDismissed) {
+        await this.evaluate(
+          `window.__agyAccountManager && typeof window.__agyAccountManager.setUpdateInfo === 'function' && window.__agyAccountManager.setUpdateInfo(${JSON.stringify(this.getPublicUpdateState())});`
+        ).catch(() => {});
+      }
+    } catch (err) {
+      log(`静默检查更新异常: ${err.message}`);
+    }
   }
 
   readDevToolsPort() {
@@ -167,7 +265,68 @@ class CdpInjector {
           log('处理 get_accounts 操作');
           initAccountStore();
           await ensureAccountsAvatars();
-          result = getPublicAccounts();
+          const cfg = loadConfig();
+          result = {
+            ...getPublicAccounts(),
+            config: { language: cfg.language },
+            updateInfo: this.getPublicUpdateState()
+          };
+          break;
+        }
+        case 'set_config': {
+          log(`处理 set_config: ${JSON.stringify(payload || {})}`);
+          const patch = {};
+          if (payload && typeof payload.language === 'string') {
+            patch.language = normalizeLang(payload.language);
+          }
+          if (payload && typeof payload.dismissedUpdateVersion === 'string') {
+            patch.dismissedUpdateVersion = payload.dismissedUpdateVersion;
+          }
+          const updatedCfg = saveConfig(patch);
+          await this.refreshNewDocumentScript();
+          result = { success: true, config: updatedCfg };
+          break;
+        }
+        case 'dismiss_update': {
+          const ver = (payload && typeof payload.version === 'string')
+            ? payload.version
+            : this.updateState.latestVersion;
+          log(`处理 dismiss_update: ${ver}`);
+          saveConfig({ dismissedUpdateVersion: ver || '' });
+          this.updateState.isDismissed = true;
+          await this.refreshNewDocumentScript();
+          result = { success: true };
+          break;
+        }
+        case 'perform_update': {
+          log('处理 perform_update: 开始更新插件...');
+          const updateRes = await performUpdate({ pluginDir: PLUGIN_INSTALL_DIR });
+          this.updateState = {
+            checked: true,
+            hasUpdate: false,
+            localVersion: updateRes.version,
+            latestVersion: updateRes.version,
+            isDismissed: false,
+            releaseUrl: REPO_URL
+          };
+          result = { ok: true, version: updateRes.version };
+
+          // 延迟拉起 install.js 重启守护进程并热注入最新 UI
+          const installScript = path.join(PLUGIN_INSTALL_DIR, 'install.js');
+          if (fs.existsSync(installScript)) {
+            setTimeout(() => {
+              try {
+                const child = spawn(process.execPath, [installScript], {
+                  detached: true,
+                  stdio: 'ignore',
+                  windowsHide: true
+                });
+                child.unref();
+              } catch (spawnErr) {
+                log(`拉起 install.js 失败: ${spawnErr.message}`);
+              }
+            }, 350);
+          }
           break;
         }
         case 'switch_account': {
@@ -179,7 +338,8 @@ class CdpInjector {
         }
         case 'add_account': {
           log('处理 add_account: 开始启动 OAuth 流程...');
-          const authRes = await startOAuthFlow(payload && payload.lang);
+          const activeLang = (payload && payload.lang) || loadConfig().language;
+          const authRes = await startOAuthFlow(activeLang);
           const { tokens, userInfo } = authRes;
           log(`OAuth 流程成功，获得用户信息: ${userInfo.email}`);
           upsertAccount(userInfo.email, userInfo.name || userInfo.email.split('@')[0], userInfo.picture || '', tokens);
@@ -222,7 +382,7 @@ class CdpInjector {
     if (this.isConnecting) return Promise.resolve();
     this.isConnecting = true;
 
-    return new Promise(async (resolve, reject) => {
+    return new Promise(async (resolve) => {
       try {
         const port = this.readDevToolsPort();
         if (!port) {
@@ -249,6 +409,7 @@ class CdpInjector {
         const ws = new WebSocket(target.webSocketDebuggerUrl);
         this.ws = ws;
         this.activePort = port;
+        this.newDocScriptId = null;
 
         let resolved = false;
         const markResolved = () => {
@@ -266,11 +427,8 @@ class CdpInjector {
             await this.sendCdpCommand('Page.enable');
             await this.sendCdpCommand('Runtime.addBinding', { name: BRIDGE_NAME });
 
-            const injectionCode = getClientInjectionScript();
-            await this.sendCdpCommand('Page.addScriptToEvaluateOnNewDocument', {
-              source: injectionCode
-            });
-            await this.evaluate(injectionCode);
+            await this.refreshNewDocumentScript();
+            await this.evaluate(this.getInjectionCode());
             log('注入脚本 evaluate 完成');
             markResolved();
           } catch (setupErr) {
@@ -295,7 +453,7 @@ class CdpInjector {
 
             if (msg.method === 'Page.frameNavigated' || msg.method === 'Page.loadEventFired') {
               this.sendCdpCommand('Runtime.addBinding', { name: BRIDGE_NAME }).catch(() => {});
-              this.evaluate(getClientInjectionScript()).catch(() => {});
+              this.evaluate(this.getInjectionCode()).catch(() => {});
             }
           } catch (parseErr) {
             log(`消息解析异常: ${parseErr.message}`);
@@ -315,7 +473,6 @@ class CdpInjector {
           this.scheduleReconnect(800);
           markResolved();
         };
-
       } catch (err) {
         log(`connectAndInject 异常: ${err.message}`);
         this.isConnecting = false;
@@ -335,6 +492,7 @@ class CdpInjector {
   }
 
   closeSocket() {
+    this.newDocScriptId = null;
     if (this.ws) {
       try {
         this.ws.close();
@@ -346,6 +504,7 @@ class CdpInjector {
   start() {
     initAccountStore();
     this.connectAndInject();
+    this.scheduleStartupUpdateCheck();
     setInterval(() => {
       if (!this.isConnecting && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
         this.connectAndInject();
@@ -355,6 +514,7 @@ class CdpInjector {
 
   stop() {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.startupUpdateTimer) clearTimeout(this.startupUpdateTimer);
     this.closeSocket();
   }
 }

@@ -13,12 +13,20 @@ const LOCALAPPDATA_DIR = process.env.LOCALAPPDATA || path.join(HOME_DIR, 'AppDat
 const GEMINI_CONFIG_DIR = path.join(HOME_DIR, '.gemini');
 const AGY_CONFIG_DIR = path.join(GEMINI_CONFIG_DIR, 'antigravity');
 const STORE_FILE = path.join(AGY_CONFIG_DIR, 'account-manager-accounts.json');
+const CONFIG_FILE = path.join(AGY_CONFIG_DIR, 'account-manager-config.json');
 const STANDALONE_TOKEN_FILE = path.join(GEMINI_CONFIG_DIR, 'jetski-standalone-oauth-token');
 const OAUTH_CREDS_FILE = path.join(GEMINI_CONFIG_DIR, 'oauth_creds.json');
 const ACTIVE_ACCOUNT_FILE = path.join(AGY_CONFIG_DIR, 'active-account.json');
 const QUOTA_CACHE_FILE = path.join(AGY_CONFIG_DIR, 'quota-cache.json');
 const DAEMON_PID_FILE = path.join(AGY_CONFIG_DIR, 'account-manager-daemon.pid');
 const LOG_FILE = path.join(AGY_CONFIG_DIR, 'account-manager.log');
+const PLUGIN_INSTALL_DIR = path.join(HOME_DIR, '.gemini', 'config', 'plugins', 'antigravity-account-manager');
+
+// 仓库元数据（用于检查与拉取更新）
+const REPO_OWNER = 'InfSein';
+const REPO_NAME = 'antigravity-app-account-manager';
+const REPO_BRANCH = 'master';
+const REPO_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}`;
 
 // Antigravity 调试端口、应用状态存储与可执行文件路径
 const DEVTOOLS_PORT_FILE = path.join(APPDATA_DIR, 'Antigravity', 'DevToolsActivePort');
@@ -61,12 +69,18 @@ module.exports = {
   GEMINI_CONFIG_DIR,
   AGY_CONFIG_DIR,
   STORE_FILE,
+  CONFIG_FILE,
   STANDALONE_TOKEN_FILE,
   OAUTH_CREDS_FILE,
   ACTIVE_ACCOUNT_FILE,
   QUOTA_CACHE_FILE,
   DAEMON_PID_FILE,
   LOG_FILE,
+  PLUGIN_INSTALL_DIR,
+  REPO_OWNER,
+  REPO_NAME,
+  REPO_BRANCH,
+  REPO_URL,
   DEVTOOLS_PORT_FILE,
   APP_STORAGE_FILE,
   AGY_PROGRAM_DIR,

@@ -2,12 +2,10 @@
  * Google OAuth 登录授权与 Token 刷新模块 (带深度调试日志与代理自适应)
  */
 const http = require('http');
-const https = require('https');
-const tls = require('tls');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { exec, execSync } = require('child_process');
+const { exec } = require('child_process');
 const {
   GOOGLE_CLIENT_ID,
   GOOGLE_CLIENT_SECRET,
@@ -17,6 +15,8 @@ const {
   GOOGLE_SCOPES,
   AGY_CONFIG_DIR
 } = require('./constants');
+const { detectSystemProxy, requestUrl } = require('./http_client');
+const { normalizeLang, translate, getHtmlLang } = require('./i18n');
 
 const DEBUG_LOG_FILE = path.join(AGY_CONFIG_DIR, 'oauth_debug.log');
 
@@ -32,140 +32,21 @@ function debugLog(...args) {
 }
 
 /**
- * 获取本地系统代理配置
+ * 发起支持系统代理的 HTTPS 文本请求
  */
-function detectSystemProxy() {
-  const envProxy = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || process.env.ALL_PROXY || process.env.all_proxy;
-  if (envProxy) return envProxy;
-
-  if (process.platform === 'win32') {
-    try {
-      const out = execSync('reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer', {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: 2000
-      });
-      const match = out.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/);
-      if (match && match[1]) {
-        let p = match[1].trim();
-        if (!p.startsWith('http://') && !p.startsWith('https://')) {
-          p = 'http://' + p;
-        }
-        return p;
-      }
-    } catch {}
-  }
-  return null;
-}
-
-/**
- * 带有代理 CONNECT 隧道支持的 HTTPS 请求封装
- */
-function requestHttps(targetUrl, options = {}) {
-  return new Promise((resolve, reject) => {
-    const u = new URL(targetUrl);
-    const proxy = detectSystemProxy();
-    const port = u.port ? parseInt(u.port, 10) : 443;
-    const bodyBuf = options.body ? Buffer.from(options.body, 'utf8') : null;
-
-    const baseHeaders = {
-      'Host': u.hostname,
-      ...(options.headers || {})
-    };
-    if (bodyBuf && !baseHeaders['Content-Length']) {
-      baseHeaders['Content-Length'] = bodyBuf.length;
-    }
-
-    debugLog('requestHttps start:', { targetUrl, proxy, method: options.method || 'GET', headers: baseHeaders });
-
-    const doDirect = () => {
-      debugLog('doDirect initiated for:', targetUrl);
-      const req = https.request({
-        hostname: u.hostname,
-        port: port,
-        path: u.pathname + u.search,
-        method: options.method || 'GET',
-        headers: baseHeaders
-      }, (res) => {
-        let data = '';
-        res.on('data', chunk => data += chunk);
-        res.on('end', () => {
-          debugLog('doDirect response:', res.statusCode, data);
-          resolve({ statusCode: res.statusCode, data });
-        });
-      });
-      req.on('error', (err) => {
-        debugLog('doDirect error:', err.message);
-        reject(err);
-      });
-      if (bodyBuf) req.write(bodyBuf);
-      req.end();
-    };
-
-    if (!proxy) {
-      return doDirect();
-    }
-
-    try {
-      const p = new URL(proxy);
-      debugLog('Connecting to proxy:', p.host);
-      const connectReq = http.request({
-        host: p.hostname,
-        port: p.port,
-        method: 'CONNECT',
-        path: `${u.hostname}:${port}`
-      });
-
-      connectReq.on('connect', (res, socket) => {
-        debugLog('Proxy CONNECT status:', res.statusCode);
-        if (res.statusCode !== 200) {
-          socket.destroy();
-          return doDirect();
-        }
-        const tlsSocket = tls.connect({
-          socket: socket,
-          servername: u.hostname
-        }, () => {
-          debugLog('TLS handshake done with servername:', u.hostname);
-          const clientReq = https.request({
-            hostname: u.hostname,
-            port: port,
-            path: u.pathname + u.search,
-            method: options.method || 'GET',
-            headers: baseHeaders,
-            createConnection: () => tlsSocket
-          }, (clientRes) => {
-            let data = '';
-            clientRes.on('data', chunk => data += chunk);
-            clientRes.on('end', () => {
-              debugLog('Proxy client response:', clientRes.statusCode, data);
-              resolve({ statusCode: clientRes.statusCode, data });
-            });
-          });
-          clientReq.on('error', (err) => {
-            debugLog('clientReq error:', err.message);
-            reject(err);
-          });
-          if (bodyBuf) clientReq.write(bodyBuf);
-          clientReq.end();
-        });
-        tlsSocket.on('error', (err) => {
-          debugLog('tlsSocket error:', err.message);
-          reject(err);
-        });
-      });
-
-      connectReq.on('error', (err) => {
-        debugLog('connectReq error, falling back to direct:', err.message);
-        doDirect();
-      });
-
-      connectReq.end();
-    } catch (err) {
-      debugLog('Proxy setup exception:', err.message);
-      doDirect();
-    }
+async function requestHttps(targetUrl, options = {}) {
+  debugLog('requestHttps start:', { targetUrl, method: options.method || 'GET' });
+  const res = await requestUrl(targetUrl, {
+    method: options.method || 'GET',
+    headers: options.headers || {},
+    body: options.body || null,
+    timeoutMs: options.timeoutMs || 15000,
+    fallbackToDirect: true,
+    logger: (msg) => debugLog(msg)
   });
+  const data = res.bodyBuffer.toString('utf8');
+  debugLog('requestHttps response:', res.statusCode);
+  return { statusCode: res.statusCode, data };
 }
 
 /**
@@ -270,94 +151,27 @@ async function fetchGoogleUserInfo(accessToken) {
 /**
  * 通过系统代理拉取远程头像并转为本地 Base64 Data URL，避免渲染进程无法直连 Google 头像服务器
  */
-function fetchAvatarAsDataUrl(targetUrl) {
-  return new Promise((resolve) => {
-    if (!targetUrl || typeof targetUrl !== 'string') return resolve('');
-    if (targetUrl.startsWith('data:')) return resolve(targetUrl);
-    if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) return resolve('');
+async function fetchAvatarAsDataUrl(targetUrl) {
+  if (!targetUrl || typeof targetUrl !== 'string') return '';
+  if (targetUrl.startsWith('data:')) return targetUrl;
+  if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) return '';
 
-    try {
-      const u = new URL(targetUrl);
-      const proxy = detectSystemProxy();
-      const port = u.port ? parseInt(u.port, 10) : 443;
-      const headers = {
-        'Host': u.hostname,
-        'User-Agent': 'Mozilla/5.0'
-      };
-
-      const handleRes = (res) => {
-        if (res.statusCode !== 200) return resolve('');
-        const chunks = [];
-        res.on('data', c => chunks.push(c));
-        res.on('end', () => {
-          try {
-            const buf = Buffer.concat(chunks);
-            if (buf.length === 0) return resolve('');
-            const mime = (res.headers['content-type'] || 'image/jpeg').split(';')[0].trim();
-            resolve(`data:${mime};base64,${buf.toString('base64')}`);
-          } catch {
-            resolve('');
-          }
-        });
-      };
-
-      const doDirect = () => {
-        const req = https.request({
-          hostname: u.hostname,
-          port,
-          path: u.pathname + u.search,
-          method: 'GET',
-          headers,
-          timeout: 6000
-        }, handleRes);
-        req.on('error', () => resolve(''));
-        req.on('timeout', () => { req.destroy(); resolve(''); });
-        req.end();
-      };
-
-      if (!proxy) return doDirect();
-
-      const p = new URL(proxy);
-      const connectReq = http.request({
-        host: p.hostname,
-        port: p.port,
-        method: 'CONNECT',
-        path: `${u.hostname}:${port}`,
-        timeout: 6000
-      });
-
-      connectReq.on('connect', (res, socket) => {
-        if (res.statusCode !== 200) {
-          socket.destroy();
-          return doDirect();
-        }
-        const tlsSocket = tls.connect({
-          socket,
-          servername: u.hostname
-        }, () => {
-          const clientReq = https.request({
-            hostname: u.hostname,
-            port,
-            path: u.pathname + u.search,
-            method: 'GET',
-            headers,
-            createConnection: () => tlsSocket,
-            timeout: 6000
-          }, handleRes);
-          clientReq.on('error', () => resolve(''));
-          clientReq.on('timeout', () => { clientReq.destroy(); resolve(''); });
-          clientReq.end();
-        });
-        tlsSocket.on('error', () => resolve(''));
-      });
-
-      connectReq.on('error', () => doDirect());
-      connectReq.on('timeout', () => { connectReq.destroy(); doDirect(); });
-      connectReq.end();
-    } catch {
-      resolve('');
+  try {
+    const res = await requestUrl(targetUrl, {
+      method: 'GET',
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      timeoutMs: 6000,
+      fallbackToDirect: true
+    });
+    if (res.statusCode !== 200 || !res.bodyBuffer || res.bodyBuffer.length === 0) {
+      return '';
     }
-  });
+    const contentType = res.headers['content-type'] || 'image/jpeg';
+    const mime = String(contentType).split(';')[0].trim();
+    return `data:${mime};base64,${res.bodyBuffer.toString('base64')}`;
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -375,19 +189,29 @@ function openInBrowser(url) {
   });
 }
 
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /**
- * 生成授权成功后展示的友好页面 HTML（支持中英文）
+ * 生成授权成功后展示的友好页面 HTML（支持所有已配置语言）
  */
 function getSuccessHtml(email, lang = 'en') {
-  const isZh = lang === 'zh';
-  const title = isZh ? 'Antigravity 账号授权成功' : 'Antigravity Account Authorized';
-  const heading = isZh ? '授权成功' : 'Authorization Successful';
-  const sub = isZh ? 'Google 账号已成功授权：' : 'Google account authorized:';
-  const desc = isZh
-    ? 'Antigravity 已自动保存该账号并完成切换。<br>您可以关闭此浏览器标签页并返回客户端。'
-    : 'Antigravity has saved and switched to this account.<br>You may now close this tab and return to the app.';
+  const normalized = normalizeLang(lang);
+  const htmlLang = getHtmlLang(normalized);
+  const title = translate(normalized, 'oauthPageTitle');
+  const heading = translate(normalized, 'oauthHeading');
+  const sub = translate(normalized, 'oauthSub');
+  const desc = translate(normalized, 'oauthDesc');
+  const safeEmail = escapeHtml(email);
+
   return `<!DOCTYPE html>
-<html lang="${isZh ? 'zh-CN' : 'en'}">
+<html lang="${htmlLang}">
 <head>
   <meta charset="UTF-8">
   <title>${title}</title>
@@ -433,7 +257,7 @@ function getSuccessHtml(email, lang = 'en') {
     <div class="icon">✓</div>
     <h2>${heading}</h2>
     <p>${sub}</p>
-    <p><span class="email">${email}</span></p>
+    <p><span class="email">${safeEmail}</span></p>
     <p style="margin-top: 24px;">${desc}</p>
   </div>
 </body>
@@ -444,6 +268,7 @@ function getSuccessHtml(email, lang = 'en') {
  * 启动完整的 Google OAuth 网页授权流程
  */
 function startOAuthFlow(lang = 'en') {
+  const normalizedLang = normalizeLang(lang);
   return new Promise((resolve, reject) => {
     debugLog('startOAuthFlow called');
     const state = crypto.randomBytes(16).toString('hex');
@@ -469,8 +294,8 @@ function startOAuthFlow(lang = 'en') {
         if (!code || returnedState !== state) {
           debugLog('Invalid callback params:', { code: !!code, returnedState, state });
           res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
-          res.end(lang === 'zh' ? '授权回调参数无效或已过期，请重试。' : 'Invalid or expired authorization callback parameters. Please try again.');
-          cleanup(new Error(lang === 'zh' ? '回调状态验证失败' : 'Callback state validation failed'));
+          res.end(translate(normalizedLang, 'oauthInvalidParams'));
+          cleanup(new Error(translate(normalizedLang, 'oauthStateFailed')));
           return;
         }
 
@@ -491,13 +316,13 @@ function startOAuthFlow(lang = 'en') {
         }
 
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(getSuccessHtml(userInfo.email, lang));
+        res.end(getSuccessHtml(userInfo.email, normalizedLang));
 
         cleanup(null, { tokens, userInfo });
       } catch (err) {
         debugLog('startOAuthFlow callback processing error:', err.stack || err.message);
         res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('登录授权处理异常: ' + err.message);
+        res.end(translate(normalizedLang, 'oauthProcessError', { msg: err.message }));
         cleanup(err);
       }
     });
@@ -515,7 +340,7 @@ function startOAuthFlow(lang = 'en') {
     }
 
     timeoutId = setTimeout(() => {
-      cleanup(new Error('Google 授权超时，请在浏览器中重新尝试'));
+      cleanup(new Error(translate(normalizedLang, 'oauthTimeout')));
     }, 180000);
 
     server.listen(0, '127.0.0.1', () => {

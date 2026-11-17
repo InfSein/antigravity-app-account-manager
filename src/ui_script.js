@@ -2,16 +2,31 @@
  * 前端界面注入脚本
  * 在 Antigravity 2.0 桌面端界面的左下角设置按钮上方插入 Google 账号按钮与多账号管理浮层
  */
+const fs = require('fs');
+const path = require('path');
 const {
   BRIDGE_NAME,
   SETTINGS_BUTTON_SELECTOR,
   ACCOUNT_BTN_ID,
   POPOVER_ID
 } = require('./constants');
+const { SUPPORTED_LANGUAGES, I18N_MESSAGES, normalizeLang } = require('./i18n');
 
-function getClientInjectionScript() {
+function getPackageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    if (pkg && pkg.version) return String(pkg.version);
+  } catch {}
+  return '1.1.0';
+}
+
+function getClientInjectionScript(initialOptions = {}) {
+  const uiVersion = getPackageVersion();
+  const initialLang = normalizeLang(initialOptions.lang || 'en');
+  const initialUpdateInfo = initialOptions.updateInfo || null;
+
   return `(function() {
-  const UI_VERSION = '1.3.0';
+  const UI_VERSION = ${JSON.stringify(uiVersion)};
 
   // 若已注入相同版本的管理器，仅触发一次状态同步；若版本不同则清理旧节点热更新
   if (window.__agyAccountManager) {
@@ -24,7 +39,7 @@ function getClientInjectionScript() {
     if (typeof window.__agyAccountManager.cleanup === 'function') {
       try { window.__agyAccountManager.cleanup(); } catch (e) {}
     } else {
-      ['agy-account-manager-style', '${POPOVER_ID}', 'agy-account-confirm-modal', 'agy-account-switch-mask'].forEach(id => {
+      ['agy-account-manager-style', '${ACCOUNT_BTN_ID}', '${POPOVER_ID}', 'agy-account-confirm-modal', 'agy-account-switch-mask', 'agy-account-toast'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.remove();
       });
@@ -35,96 +50,83 @@ function getClientInjectionScript() {
   const LANG_STORAGE_KEY = '__agy_account_manager_lang__';
   const CONFIRM_MODAL_ID = 'agy-account-confirm-modal';
   const SWITCH_MASK_ID = 'agy-account-switch-mask';
+  const INITIAL_LANG = ${JSON.stringify(initialLang)};
+  const INITIAL_UPDATE_INFO = ${JSON.stringify(initialUpdateInfo)};
+  const LANGUAGES = ${JSON.stringify(SUPPORTED_LANGUAGES)};
+  const I18N = ${JSON.stringify(I18N_MESSAGES)};
 
-  // 中英文国际化词典（默认英文）
-  const I18N = {
-    en: {
-      bridgeNotConnected: 'Account manager bridge not connected',
-      requestTimeout: 'Request timed out',
-      switchingDefault: 'Switching account...',
-      confirmRemoveTitle: 'Remove Account',
-      confirmRemoveDesc: (email) => \`Are you sure you want to remove <strong>\${email}</strong>? You will need to re-authorize to use it again.\`,
-      cancel: 'Cancel',
-      confirmRemoveBtn: 'Remove',
-      googleAccount: 'Google Account',
-      popoverTitle: 'Switch Account',
-      activeTag: 'Active',
-      removeAccountTitle: 'Remove this account',
-      loadingAccounts: 'Loading accounts...',
-      waitingAuth: 'Waiting for browser authorization...',
-      addAccountBtn: 'Add Google Account',
-      switchingTo: (email) => \`Switching to \${email}...\`,
-      switchedReloading: (email) => \`Switched to \${email}, reloading...\`,
-      switchFailed: (msg) => \`Switch failed: \${msg}\`,
-      removingAndSwitching: 'Removing active account and switching...',
-      accountRemoved: (email) => \`Removed account \${email}\`,
-      removeFailed: (msg) => \`Remove failed: \${msg}\`,
-      authOpenedToast: 'Google authorization opened in browser. Please complete sign-in...',
-      authSuccessReloading: (email) => \`Authorized (\${email}), switching and reloading...\`,
-      addFailed: (msg) => \`Failed to add account: \${msg}\`,
-      langSwitchTitle: 'Switch Language / 切换语言'
-    },
-    zh: {
-      bridgeNotConnected: '账号管理通信通道未连接',
-      requestTimeout: '请求超时',
-      switchingDefault: '正在切换账号...',
-      confirmRemoveTitle: '确认移除账号',
-      confirmRemoveDesc: (email) => \`确定要移除已保存的账号 <strong>\${email}</strong> 吗？移除后如需再次使用，需重新登录授权。\`,
-      cancel: '取消',
-      confirmRemoveBtn: '确认移除',
-      googleAccount: 'Google 账号',
-      popoverTitle: '账号切换',
-      activeTag: '使用中',
-      removeAccountTitle: '移除该账号',
-      loadingAccounts: '正在加载账号信息...',
-      waitingAuth: '正在等待网页授权...',
-      addAccountBtn: '添加 Google 账号',
-      switchingTo: (email) => \`正在切换账号至 \${email}...\`,
-      switchedReloading: (email) => \`已切换至 \${email}，正在重载界面...\`,
-      switchFailed: (msg) => \`切换失败: \${msg}\`,
-      removingAndSwitching: '正在移除当前账号并切换至其他账号...',
-      accountRemoved: (email) => \`已移除账号 \${email}\`,
-      removeFailed: (msg) => \`移除失败: \${msg}\`,
-      authOpenedToast: '已在默认浏览器中打开 Google 授权页面，请在网页中完成登录授权...',
-      authSuccessReloading: (email) => \`Google 账号授权成功 (\${email})，正在切换并重载界面...\`,
-      addFailed: (msg) => \`添加账号失败: \${msg}\`,
-      langSwitchTitle: '切换语言 / Switch Language'
-    }
-  };
+  function normalizeLangCode(lang) {
+    if (!lang || typeof lang !== 'string') return 'en';
+    const lower = lang.trim().toLowerCase();
+    if (lower === 'zh' || lower === 'zh-cn' || lower === 'zh_cn' || lower === 'zh-hans') return 'zh-CN';
+    if (lower === 'zh-tw' || lower === 'zh_tw' || lower === 'zh-hk' || lower === 'zh-hant') return 'zh-TW';
+    if (lower === 'pt' || lower === 'pt-br' || lower === 'pt_br') return 'pt-BR';
+    const found = LANGUAGES.find(item => item.code.toLowerCase() === lower);
+    return found ? found.code : 'en';
+  }
 
-  // 读取本地缓存的账号状态与语言偏好（默认英文 en）
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  // 优先使用主进程持久化配置（account-manager-config.json），避免随机端口导致 localStorage 丢失
   let cached = null;
-  let savedLang = 'en';
+  let savedLang = INITIAL_LANG || 'en';
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) cached = JSON.parse(raw);
-    const l = localStorage.getItem(LANG_STORAGE_KEY);
-    if (l === 'zh' || l === 'en') savedLang = l;
+    localStorage.setItem(LANG_STORAGE_KEY, savedLang);
   } catch (e) {}
+
+  let langChangeSeq = 0;
 
   const state = {
     lang: savedLang,
     activeEmail: (cached && cached.activeEmail) || '',
     accounts: (cached && cached.accounts) || [],
+    updateInfo: INITIAL_UPDATE_INFO,
     isOpen: false,
+    isLangMenuOpen: false,
     isAdding: false,
-    isSwitching: false
+    isSwitching: false,
+    isUpdating: false
   };
 
-  function t(key, ...args) {
+  function t(key, params = {}) {
     const dict = I18N[state.lang] || I18N.en;
-    const val = dict[key] !== undefined ? dict[key] : I18N.en[key];
-    return typeof val === 'function' ? val(...args) : val;
+    const tpl = dict[key] !== undefined ? dict[key] : (I18N.en[key] || '');
+    return String(tpl).replace(/\\{(\\w+)\\}/g, (_, k) => (
+      params[k] !== undefined && params[k] !== null ? String(params[k]) : ''
+    ));
+  }
+
+  function hasVisibleUpdate() {
+    return Boolean(state.updateInfo && state.updateInfo.hasUpdate && !state.updateInfo.isDismissed);
+  }
+
+  function setUpdateInfo(info) {
+    if (!info || typeof info !== 'object') return;
+    state.updateInfo = info;
+    renderButton();
+    if (state.isOpen) renderPopover();
   }
 
   function setLanguage(newLang) {
-    const target = newLang === 'zh' ? 'zh' : 'en';
+    const target = normalizeLangCode(newLang);
+    langChangeSeq += 1;
     state.lang = target;
+    state.isLangMenuOpen = false;
     try {
       localStorage.setItem(LANG_STORAGE_KEY, target);
     } catch (e) {}
     renderButton();
     if (state.isOpen) renderPopover();
+    callBridge('set_config', { language: target }).catch(() => {});
   }
 
   // 1. 全局回调管理 (挂载在全局避免闭包错乱)
@@ -176,6 +178,13 @@ function getClientInjectionScript() {
     #\${'${ACCOUNT_BTN_ID}'}:hover {
       background-color: var(--sidebar-muted, color-mix(in srgb, var(--foreground, #888) 6%, transparent));
     }
+    .agy-btn-update-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--primary, #2f75c3);
+      flex-shrink: 0;
+    }
     #\${'${POPOVER_ID}'} {
       position: fixed;
       width: 320px;
@@ -186,7 +195,7 @@ function getClientInjectionScript() {
       box-shadow: 0 12px 32px -4px rgba(0, 0, 0, 0.22), 0 4px 12px -2px rgba(0, 0, 0, 0.1);
       z-index: 999999;
       font-family: inherit;
-      overflow: hidden;
+      overflow: visible;
       animation: agyPopoverIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
       user-select: none;
     }
@@ -205,42 +214,91 @@ function getClientInjectionScript() {
     .agy-popover-header {
       padding: 10px 14px;
       border-bottom: 1px solid color-mix(in srgb, var(--foreground, #888) 8%, transparent);
+      border-radius: 12px 12px 0 0;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
     }
     .agy-popover-title {
       font-size: 13px;
       font-weight: 600;
       color: var(--foreground, #0a0a0c);
     }
-    .agy-lang-switch {
+    /* 语言下拉选择器 */
+    .agy-lang-dropdown {
+      position: relative;
       display: inline-flex;
       align-items: center;
-      padding: 2px;
+    }
+    .agy-lang-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 8px;
       border-radius: 6px;
       background: var(--secondary, color-mix(in srgb, var(--foreground, #888) 7%, transparent));
-      border: 1px solid color-mix(in srgb, var(--foreground, #888) 10%, transparent);
-      cursor: pointer;
-      gap: 2px;
-    }
-    .agy-lang-opt {
+      border: 1px solid color-mix(in srgb, var(--foreground, #888) 12%, transparent);
+      color: var(--foreground, #0a0a0c);
       font-size: 11px;
-      line-height: 1;
-      padding: 3px 6px;
-      border-radius: 4px;
-      color: var(--muted-foreground, #71717a);
       font-weight: 500;
-      transition: all 0.15s ease;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
     }
-    .agy-lang-opt:hover {
-      color: var(--foreground, #0a0a0c);
+    .agy-lang-trigger:hover {
+      background: color-mix(in srgb, var(--foreground, #888) 11%, transparent);
     }
-    .agy-lang-opt.active {
+    .agy-lang-trigger-chevron {
+      opacity: 0.65;
+      transition: transform 0.15s ease;
+    }
+    .agy-lang-dropdown.open .agy-lang-trigger-chevron {
+      transform: rotate(180deg);
+    }
+    .agy-lang-menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      right: 0;
+      min-width: 144px;
+      max-height: 224px;
+      overflow-y: auto;
+      padding: 4px;
+      border-radius: 8px;
       background: var(--card, var(--background, #ffffff));
+      border: 1px solid color-mix(in srgb, var(--foreground, #888) 14%, transparent);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+      z-index: 1000010;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      animation: agyFadeIn 0.12s ease;
+    }
+    .agy-lang-menu-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 6px 8px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
       color: var(--foreground, #0a0a0c);
+      font-size: 12px;
+      font-family: inherit;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 0.12s ease;
+    }
+    .agy-lang-menu-item:hover {
+      background: color-mix(in srgb, var(--foreground, #888) 8%, transparent);
+    }
+    .agy-lang-menu-item.active {
+      background: color-mix(in srgb, var(--primary, #2f75c3) 14%, transparent);
+      color: var(--primary, #2f75c3);
       font-weight: 600;
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
     }
     .agy-acc-list {
       max-height: 240px;
@@ -365,9 +423,76 @@ function getClientInjectionScript() {
       color: var(--error, #f05151);
       background: color-mix(in srgb, var(--error, #f05151) 14%, transparent);
     }
+    /* 更新提示横幅 */
+    .agy-update-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      border-top: 1px solid color-mix(in srgb, var(--foreground, #888) 8%, transparent);
+      background: color-mix(in srgb, var(--primary, #2f75c3) 8%, transparent);
+      font-size: 12px;
+    }
+    .agy-update-info {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      color: var(--foreground, #0a0a0c);
+      font-weight: 500;
+    }
+    .agy-update-text {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .agy-update-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .agy-update-btn {
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: none;
+      background: var(--primary, #2f75c3);
+      color: var(--primary-foreground, #ffffff);
+      font-size: 11px;
+      font-weight: 500;
+      font-family: inherit;
+      cursor: pointer;
+      transition: filter 0.15s ease;
+    }
+    .agy-update-btn:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+    .agy-update-btn:disabled {
+      opacity: 0.65;
+      cursor: default;
+    }
+    .agy-update-dismiss {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--muted-foreground, #71717a);
+      cursor: pointer;
+      padding: 0;
+    }
+    .agy-update-dismiss:hover {
+      background: color-mix(in srgb, var(--foreground, #888) 10%, transparent);
+      color: var(--foreground, #0a0a0c);
+    }
     .agy-popover-footer {
       padding: 6px;
       border-top: 1px solid color-mix(in srgb, var(--foreground, #888) 8%, transparent);
+      border-radius: 0 0 12px 12px;
     }
     .agy-add-btn {
       width: 100%;
@@ -382,6 +507,7 @@ function getClientInjectionScript() {
       color: var(--foreground, #0a0a0c);
       font-size: 12px;
       font-weight: 500;
+      font-family: inherit;
       cursor: pointer;
       transition: background-color 0.15s ease;
     }
@@ -449,6 +575,7 @@ function getClientInjectionScript() {
       border-radius: 6px;
       font-size: 12px;
       font-weight: 500;
+      font-family: inherit;
       cursor: pointer;
       transition: all 0.15s ease;
       border: 1px solid transparent;
@@ -535,7 +662,6 @@ function getClientInjectionScript() {
     if (!mask) {
       mask = document.createElement('div');
       mask.id = SWITCH_MASK_ID;
-      // 阻止一切鼠标与键盘穿透交互
       const stopEvent = (e) => {
         e.stopPropagation();
         e.preventDefault();
@@ -548,7 +674,7 @@ function getClientInjectionScript() {
     mask.innerHTML = \`
       <div class="agy-mask-card">
         <div class="agy-mask-spinner"></div>
-        <div class="agy-mask-text">\${text || t('switchingDefault')}</div>
+        <div class="agy-mask-text">\${escapeHtml(text || t('switchingDefault'))}</div>
       </div>
     \`;
   }
@@ -569,11 +695,11 @@ function getClientInjectionScript() {
       overlay.id = CONFIRM_MODAL_ID;
       overlay.innerHTML = \`
         <div class="agy-confirm-dialog" role="dialog" aria-modal="true">
-          <div class="agy-confirm-title">\${t('confirmRemoveTitle')}</div>
-          <div class="agy-confirm-desc">\${t('confirmRemoveDesc', delEmail)}</div>
+          <div class="agy-confirm-title">\${escapeHtml(t('confirmRemoveTitle'))}</div>
+          <div class="agy-confirm-desc">\${t('confirmRemoveDesc', { email: escapeHtml(delEmail) })}</div>
           <div class="agy-confirm-actions">
-            <button type="button" class="agy-confirm-btn agy-confirm-btn-cancel" data-action="cancel">\${t('cancel')}</button>
-            <button type="button" class="agy-confirm-btn agy-confirm-btn-danger" data-action="confirm">\${t('confirmRemoveBtn')}</button>
+            <button type="button" class="agy-confirm-btn agy-confirm-btn-cancel" data-action="cancel">\${escapeHtml(t('cancel'))}</button>
+            <button type="button" class="agy-confirm-btn agy-confirm-btn-danger" data-action="confirm">\${escapeHtml(t('confirmRemoveBtn'))}</button>
           </div>
         </div>
       \`;
@@ -650,7 +776,7 @@ function getClientInjectionScript() {
     syncOnboardingStorage(state.activeEmail);
   }
 
-  // 6. 渲染/更新左侧按钮
+  // 6. 渲染/更新左侧按钮（与下方设置按钮保持字号、图标占位与图文间距完全一致）
   function renderButton() {
     const settingsBtn = document.querySelector('${SETTINGS_BUTTON_SELECTOR}');
     if (!settingsBtn || !settingsBtn.parentElement) return;
@@ -660,7 +786,6 @@ function getClientInjectionScript() {
       btn = document.createElement('button');
       btn.id = '${ACCOUNT_BTN_ID}';
       btn.type = 'button';
-      btn.className = settingsBtn.className;
       settingsBtn.parentElement.insertBefore(btn, settingsBtn);
 
       btn.addEventListener('click', (e) => {
@@ -669,20 +794,49 @@ function getClientInjectionScript() {
       });
     }
 
+    // 同步原生设置按钮类名，确保 gap、padding、height、配色与折叠状态一致
+    if (btn.className !== settingsBtn.className) {
+      btn.className = settingsBtn.className;
+    }
+
+    const settingsIconEl = settingsBtn.querySelector('span');
+    const settingsTextEl = settingsBtn.querySelector('span.truncate') || settingsBtn.lastElementChild;
+    let iconSize = 16;
+    if (settingsIconEl) {
+      const iconRect = settingsIconEl.getBoundingClientRect();
+      if (iconRect && iconRect.width >= 12 && iconRect.width <= 24) {
+        iconSize = Math.round(iconRect.width);
+      }
+    }
+
+    // 复制设置按钮文本实际计算字体样式，避免 Tailwind text-sm 缩成 12px
+    let textStyleAttr = '';
+    if (settingsTextEl) {
+      const textCs = window.getComputedStyle(settingsTextEl);
+      if (textCs && textCs.fontSize) {
+        textStyleAttr = \`font-size: \${textCs.fontSize}; line-height: \${textCs.lineHeight}; font-weight: \${textCs.fontWeight};\`;
+      }
+    }
+
+    // 外层保持与设置按钮一致的 16px 图标盒，内部圆形头像微缩 2px 模拟 Material 图标内边距以对齐视觉间距
+    const avatarSize = Math.max(12, iconSize - 2);
     const currentAcc = state.accounts.find(a => a.email.toLowerCase() === (state.activeEmail || '').toLowerCase());
     const displayName = currentAcc ? (currentAcc.name || currentAcc.email.split('@')[0]) : (state.activeEmail || t('googleAccount'));
     const displayAvatar = currentAcc && currentAcc.picture ? currentAcc.picture : '';
     const initialChar = (displayName[0] || 'G').toUpperCase();
 
     btn.innerHTML = \`
-      <span class="shrink-0 flex items-center justify-center w-4 h-4 rounded-full overflow-hidden" style="position: relative; background: var(--primary, #2563eb); color: var(--primary-foreground, #fff); font-size: 10px; font-weight: 600;">
-        <span>\${initialChar}</span>
-        \${displayAvatar
-          ? \`<img src="\${displayAvatar}" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;" onerror="this.style.display='none'">\`
-          : ''}
+      <span class="shrink-0 flex items-center justify-center" style="width: \${iconSize}px; height: \${iconSize}px;">
+        <span class="flex items-center justify-center rounded-full overflow-hidden" style="position: relative; width: \${avatarSize}px; height: \${avatarSize}px; background: var(--primary, #2563eb); color: var(--primary-foreground, #fff); font-size: 9px; font-weight: 600;">
+          <span>\${escapeHtml(initialChar)}</span>
+          \${displayAvatar
+            ? \`<img src="\${escapeHtml(displayAvatar)}" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;" onerror="this.style.display='none'">\`
+            : ''}
+        </span>
       </span>
-      <span class="truncate text-sm flex-1 text-left">\${displayName}</span>
-      <span class="shrink-0 text-muted-foreground opacity-60 ml-auto" style="font-size: 10px;">
+      <span class="truncate flex-1 text-left" style="\${textStyleAttr}">\${escapeHtml(displayName)}</span>
+      <span class="shrink-0 flex items-center gap-1 text-muted-foreground opacity-60 ml-auto" style="font-size: 10px;">
+        \${hasVisibleUpdate() ? '<span class="agy-btn-update-dot" aria-hidden="true"></span>' : ''}
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
       </span>
     \`;
@@ -692,6 +846,7 @@ function getClientInjectionScript() {
   function togglePopover() {
     state.isOpen = !state.isOpen;
     if (state.isOpen) {
+      state.isLangMenuOpen = false;
       renderPopover();
       refreshState();
     } else {
@@ -701,6 +856,7 @@ function getClientInjectionScript() {
 
   function closePopover() {
     state.isOpen = false;
+    state.isLangMenuOpen = false;
     const popover = document.getElementById('${POPOVER_ID}');
     if (popover) popover.remove();
   }
@@ -724,21 +880,37 @@ function getClientInjectionScript() {
     popover.style.bottom = popoverBottom + 'px';
     popover.style.left = popoverLeft + 'px';
 
+    const currentLangObj = LANGUAGES.find(item => item.code === state.lang) || LANGUAGES[0];
+    const langMenuHtml = state.isLangMenuOpen ? \`
+      <div id="agy-lang-dropdown-menu" class="agy-lang-menu" role="listbox">
+        \${LANGUAGES.map(item => {
+          const isSelected = item.code === state.lang;
+          return \`
+            <button type="button" class="agy-lang-menu-item \${isSelected ? 'active' : ''}" data-lang="\${escapeHtml(item.code)}" role="option" aria-selected="\${isSelected ? 'true' : 'false'}">
+              <span>\${escapeHtml(item.label)}</span>
+              \${isSelected ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>' : ''}
+            </button>
+          \`;
+        }).join('')}
+      </div>
+    \` : '';
+
     const accountListHtml = state.accounts.map(acc => {
       const isActive = acc.email.toLowerCase() === (state.activeEmail || '').toLowerCase();
-      const initial = (acc.name || acc.email)[0].toUpperCase();
+      const accName = acc.name || acc.email.split('@')[0];
+      const initial = (accName[0] || 'G').toUpperCase();
       return \`
-        <div class="agy-acc-item \${isActive ? 'active' : ''}" data-email="\${acc.email}">
+        <div class="agy-acc-item \${isActive ? 'active' : ''}" data-email="\${escapeHtml(acc.email)}">
           <div class="agy-acc-avatar">
-            <span>\${initial}</span>
-            \${acc.picture ? \`<img src="\${acc.picture}" onerror="this.style.display='none'">\` : ''}
+            <span>\${escapeHtml(initial)}</span>
+            \${acc.picture ? \`<img src="\${escapeHtml(acc.picture)}" onerror="this.style.display='none'">\` : ''}
           </div>
           <div class="agy-acc-info">
             <div class="flex items-center">
-              <span class="agy-acc-name">\${acc.name || acc.email.split('@')[0]}</span>
-              \${isActive ? \`<span class="agy-acc-tag">\${t('activeTag')}</span>\` : ''}
+              <span class="agy-acc-name">\${escapeHtml(accName)}</span>
+              \${isActive ? \`<span class="agy-acc-tag">\${escapeHtml(t('activeTag'))}</span>\` : ''}
             </div>
-            <div class="agy-acc-email">\${acc.email}</div>
+            <div class="agy-acc-email">\${escapeHtml(acc.email)}</div>
           </div>
           <div class="agy-acc-actions">
             \${isActive ? \`
@@ -746,7 +918,7 @@ function getClientInjectionScript() {
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
               </span>
             \` : ''}
-            <button type="button" class="agy-acc-del-btn" title="\${t('removeAccountTitle')}" data-del="\${acc.email}">
+            <button type="button" class="agy-acc-del-btn" title="\${escapeHtml(t('removeAccountTitle'))}" data-del="\${escapeHtml(acc.email)}">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
             </button>
           </div>
@@ -754,37 +926,100 @@ function getClientInjectionScript() {
       \`;
     }).join('');
 
+    const updateBannerHtml = hasVisibleUpdate() ? \`
+      <div class="agy-update-banner">
+        <div class="agy-update-info">
+          <span class="agy-btn-update-dot" aria-hidden="true"></span>
+          <span class="agy-update-text">\${escapeHtml(t('updateAvailable', { version: state.updateInfo.latestVersion || '' }))}</span>
+        </div>
+        <div class="agy-update-actions">
+          <button id="agy-update-now-btn" type="button" class="agy-update-btn" \${state.isUpdating ? 'disabled' : ''}>
+            \${escapeHtml(state.isUpdating ? t('updating') : t('updateNow'))}
+          </button>
+          <button id="agy-update-dismiss-btn" type="button" class="agy-update-dismiss" title="\${escapeHtml(t('dismissUpdateTitle'))}">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+      </div>
+    \` : '';
+
     popover.innerHTML = \`
       <div class="agy-popover-header">
-        <span class="agy-popover-title">\${t('popoverTitle')}</span>
-        <div id="agy-lang-switch" class="agy-lang-switch" title="\${t('langSwitchTitle')}">
-          <span class="agy-lang-opt \${state.lang === 'en' ? 'active' : ''}" data-lang="en">EN</span>
-          <span class="agy-lang-opt \${state.lang === 'zh' ? 'active' : ''}" data-lang="zh">中文</span>
+        <span class="agy-popover-title">\${escapeHtml(t('popoverTitle'))}</span>
+        <div id="agy-lang-dropdown" class="agy-lang-dropdown \${state.isLangMenuOpen ? 'open' : ''}">
+          <button id="agy-lang-dropdown-btn" type="button" class="agy-lang-trigger" title="\${escapeHtml(t('langSelectTitle'))}" aria-haspopup="listbox" aria-expanded="\${state.isLangMenuOpen ? 'true' : 'false'}">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+            <span>\${escapeHtml(currentLangObj.label)}</span>
+            <svg class="agy-lang-trigger-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          \${langMenuHtml}
         </div>
       </div>
       <div class="agy-acc-list">
-        \${state.accounts.length > 0 ? accountListHtml : \`<div class="agy-acc-empty">\${t('loadingAccounts')}</div>\`}
+        \${state.accounts.length > 0 ? accountListHtml : \`<div class="agy-acc-empty">\${escapeHtml(t('loadingAccounts'))}</div>\`}
       </div>
+      \${updateBannerHtml}
       <div class="agy-popover-footer">
         <button id="agy-add-account-btn" type="button" class="agy-add-btn">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v8"/><path d="M8 12h8"/></svg>
-          \${state.isAdding ? t('waitingAuth') : t('addAccountBtn')}
+          \${escapeHtml(state.isAdding ? t('waitingAuth') : t('addAccountBtn'))}
         </button>
       </div>
     \`;
 
-    // 绑定右上角语言切换事件
-    const langSwitch = document.getElementById('agy-lang-switch');
-    if (langSwitch) {
-      langSwitch.addEventListener('click', (e) => {
+    // 绑定右上角语言下拉菜单事件
+    const langDropdown = document.getElementById('agy-lang-dropdown');
+    const langTrigger = document.getElementById('agy-lang-dropdown-btn');
+    if (langTrigger) {
+      langTrigger.addEventListener('click', (e) => {
         e.stopPropagation();
-        const opt = e.target.closest('.agy-lang-opt[data-lang]');
-        const clickedLang = opt ? opt.getAttribute('data-lang') : null;
-        if (clickedLang && clickedLang !== state.lang) {
-          setLanguage(clickedLang);
-        } else {
-          setLanguage(state.lang === 'en' ? 'zh' : 'en');
+        state.isLangMenuOpen = !state.isLangMenuOpen;
+        renderPopover();
+      });
+    }
+    if (langDropdown) {
+      langDropdown.querySelectorAll('.agy-lang-menu-item[data-lang]').forEach(item => {
+        item.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const selected = item.getAttribute('data-lang');
+          if (selected) setLanguage(selected);
+        });
+      });
+    }
+
+    // 绑定更新操作按钮
+    const updateNowBtn = document.getElementById('agy-update-now-btn');
+    if (updateNowBtn) {
+      updateNowBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (state.isUpdating) return;
+        state.isUpdating = true;
+        renderPopover();
+        try {
+          const res = await callBridge('perform_update');
+          const ver = (res && res.version) || (state.updateInfo && state.updateInfo.latestVersion) || '';
+          state.updateInfo = { ...(state.updateInfo || {}), hasUpdate: false, isDismissed: false };
+          state.isUpdating = false;
+          renderButton();
+          if (state.isOpen) renderPopover();
+          showToast(t('updatedSuccess', { version: ver }));
+        } catch (err) {
+          state.isUpdating = false;
+          if (state.isOpen) renderPopover();
+          showToast(t('updateFailed', { msg: err.message }));
         }
+      });
+    }
+
+    const updateDismissBtn = document.getElementById('agy-update-dismiss-btn');
+    if (updateDismissBtn) {
+      updateDismissBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const ver = state.updateInfo ? state.updateInfo.latestVersion : '';
+        if (state.updateInfo) state.updateInfo.isDismissed = true;
+        renderButton();
+        if (state.isOpen) renderPopover();
+        callBridge('dismiss_update', { version: ver }).catch(() => {});
       });
     }
 
@@ -795,7 +1030,7 @@ function getClientInjectionScript() {
         const targetEmail = el.getAttribute('data-email');
         if (targetEmail && targetEmail.toLowerCase() !== (state.activeEmail || '').toLowerCase()) {
           closePopover();
-          showSwitchingMask(t('switchingTo', targetEmail));
+          showSwitchingMask(t('switchingTo', { email: targetEmail }));
           try {
             await syncOnboardingStorage(targetEmail);
             await callBridge('switch_account', { email: targetEmail });
@@ -806,10 +1041,10 @@ function getClientInjectionScript() {
                 activeEmail: state.activeEmail,
                 accounts: state.accounts
               }));
-            } catch (e) {}
+            } catch (err) {}
 
             renderButton();
-            showSwitchingMask(t('switchedReloading', targetEmail));
+            showSwitchingMask(t('switchedReloading', { email: targetEmail }));
 
             // 延迟 600ms 刷新当前窗口，期间保持毛玻璃遮罩防止误操作
             setTimeout(() => {
@@ -817,7 +1052,7 @@ function getClientInjectionScript() {
             }, 600);
           } catch (err) {
             hideSwitchingMask();
-            showToast(t('switchFailed', err.message));
+            showToast(t('switchFailed', { msg: err.message }));
           }
         }
       });
@@ -840,7 +1075,7 @@ function getClientInjectionScript() {
 
         try {
           await callBridge('remove_account', { email: delEmail });
-          showToast(t('accountRemoved', delEmail));
+          showToast(t('accountRemoved', { email: delEmail }));
           await refreshState();
           // 如果删除的是当前激活账号，刷新页面以加载下一个账号
           if (isDeletingActive) {
@@ -848,7 +1083,7 @@ function getClientInjectionScript() {
           }
         } catch (err) {
           hideSwitchingMask();
-          showToast(t('removeFailed', err.message));
+          showToast(t('removeFailed', { msg: err.message }));
         }
       });
     });
@@ -867,14 +1102,14 @@ function getClientInjectionScript() {
             await syncOnboardingStorage(res.email);
           }
           closePopover();
-          showSwitchingMask(t('authSuccessReloading', res.email || ''));
+          showSwitchingMask(t('authSuccessReloading', { email: (res && res.email) || '' }));
           await refreshState();
           setTimeout(() => {
             window.location.reload();
           }, 600);
         } catch (err) {
           hideSwitchingMask();
-          showToast(t('addFailed', err.message));
+          showToast(t('addFailed', { msg: err.message }));
         } finally {
           state.isAdding = false;
           if (state.isOpen) renderPopover();
@@ -885,11 +1120,22 @@ function getClientInjectionScript() {
 
   // 9. 刷新全局状态
   async function refreshState() {
+    const seqBefore = langChangeSeq;
     try {
       const data = await callBridge('get_accounts');
       if (data && Array.isArray(data.accounts)) {
         state.activeEmail = data.activeEmail || '';
         state.accounts = data.accounts;
+        if (seqBefore === langChangeSeq && data.config && data.config.language) {
+          const persistedLang = normalizeLangCode(data.config.language);
+          if (persistedLang !== state.lang) {
+            state.lang = persistedLang;
+            try { localStorage.setItem(LANG_STORAGE_KEY, persistedLang); } catch (e) {}
+          }
+        }
+        if (data.updateInfo && typeof data.updateInfo === 'object') {
+          state.updateInfo = data.updateInfo;
+        }
         if (state.activeEmail) {
           syncOnboardingStorage(state.activeEmail);
         }
@@ -909,7 +1155,7 @@ function getClientInjectionScript() {
     return false;
   }
 
-  // 10. 点击空白处收起浮层（忽略二次确认弹窗内的点击）
+  // 10. 点击空白处或 Escape 键收起菜单与浮层（忽略二次确认弹窗内的点击）
   const onDocClick = (e) => {
     if (state.isOpen) {
       const confirmModal = document.getElementById(CONFIRM_MODAL_ID);
@@ -918,10 +1164,29 @@ function getClientInjectionScript() {
       const btn = document.getElementById('${ACCOUNT_BTN_ID}');
       if (popover && !popover.contains(e.target) && btn && !btn.contains(e.target)) {
         closePopover();
+      } else if (state.isLangMenuOpen) {
+        const langDropdown = document.getElementById('agy-lang-dropdown');
+        if (langDropdown && !langDropdown.contains(e.target)) {
+          state.isLangMenuOpen = false;
+          renderPopover();
+        }
       }
     }
   };
   document.addEventListener('click', onDocClick);
+
+  const onDocKeyDown = (e) => {
+    if (!state.isOpen || e.key !== 'Escape') return;
+    if (document.getElementById(CONFIRM_MODAL_ID)) return;
+    if (state.isLangMenuOpen) {
+      state.isLangMenuOpen = false;
+      renderPopover();
+      e.stopPropagation();
+    } else {
+      closePopover();
+    }
+  };
+  document.addEventListener('keydown', onDocKeyDown, true);
 
   // 11. 监听页面 DOM 变动确保按钮持续驻留并自动处理切换账号过渡期的条款弹窗
   let observerDebounce = null;
@@ -943,11 +1208,12 @@ function getClientInjectionScript() {
     autoAcceptTermsModalIfPresent();
   }
 
-  // 暴露单例对象与清理函数供热更新调用
+  // 暴露单例对象与清理函数供热更新与后台状态推送调用
   window.__agyAccountManager = {
     version: UI_VERSION,
     state,
     setLanguage,
+    setUpdateInfo,
     refreshState,
     renderButton,
     renderPopover,
@@ -955,9 +1221,10 @@ function getClientInjectionScript() {
     closePopover,
     cleanup() {
       document.removeEventListener('click', onDocClick);
+      document.removeEventListener('keydown', onDocKeyDown, true);
       observer.disconnect();
       if (observerDebounce) clearTimeout(observerDebounce);
-      [styleId, '${POPOVER_ID}', CONFIRM_MODAL_ID, SWITCH_MASK_ID].forEach(id => {
+      [styleId, '${ACCOUNT_BTN_ID}', '${POPOVER_ID}', CONFIRM_MODAL_ID, SWITCH_MASK_ID, 'agy-account-toast'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.remove();
       });

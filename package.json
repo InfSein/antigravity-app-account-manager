@@ -1,12 +1,12 @@
 {
   "name": "antigravity-account-manager",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Antigravity 2.0 Google 账号多账号管理器与快速切换插件",
   "main": "sidecars/manager/main.mjs",
   "scripts": {
     "install-plugin": "node install.js",
     "uninstall-plugin": "node uninstall.js",
-    "test": "node --check src/constants.js src/credential_manager.js src/account_store.js src/oauth_service.js src/account_switcher.js src/ui_script.js src/cdp_injector.js && node test_suite.js"
+    "test": "node --check src/constants.js src/i18n.js src/config_store.js src/http_client.js src/credential_manager.js src/account_store.js src/oauth_service.js src/account_switcher.js src/updater.js src/ui_script.js src/cdp_injector.js install.js uninstall.js scripts/session_hook.js && node test_suite.js"
   },
   "keywords": [
     "antigravity",
