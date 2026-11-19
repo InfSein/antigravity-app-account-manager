@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const {
   BRIDGE_NAME,
+  CONSOLE_BRIDGE_PREFIX,
   SETTINGS_BUTTON_SELECTOR,
   ACCOUNT_BTN_ID,
   POPOVER_ID
@@ -17,7 +18,7 @@ function getPackageVersion() {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
     if (pkg && pkg.version) return String(pkg.version);
   } catch {}
-  return '1.1.0';
+  return '1.1.1';
 }
 
 function getClientInjectionScript(initialOptions = {}) {
@@ -144,13 +145,20 @@ function getClientInjectionScript(initialOptions = {}) {
 
   function callBridge(action, payload = {}) {
     return new Promise((resolve, reject) => {
-      if (typeof window['${BRIDGE_NAME}'] !== 'function') {
+      const hasCdpBinding = typeof window['${BRIDGE_NAME}'] === 'function';
+      const hasConsoleBridge = Boolean(window.__agyAccountConsoleBridgeEnabled);
+      if (!hasCdpBinding && !hasConsoleBridge) {
         return reject(new Error(t('bridgeNotConnected')));
       }
       const id = ++window.__agyAccountReqCounter;
       window.__agyAccountPendingRequests.set(id, { resolve, reject });
+      const rawMessage = JSON.stringify({ id, action, payload });
       try {
-        window['${BRIDGE_NAME}'](JSON.stringify({ id, action, payload }));
+        if (hasCdpBinding) {
+          window['${BRIDGE_NAME}'](rawMessage);
+        } else {
+          console.log('${CONSOLE_BRIDGE_PREFIX}' + rawMessage);
+        }
       } catch (err) {
         window.__agyAccountPendingRequests.delete(id);
         reject(err);
@@ -1197,15 +1205,23 @@ function getClientInjectionScript(initialOptions = {}) {
       observerDebounce = null;
       const settingsBtn = document.querySelector('${SETTINGS_BUTTON_SELECTOR}');
       const myBtn = document.getElementById('${ACCOUNT_BTN_ID}');
-      if (settingsBtn && (!myBtn || myBtn.nextElementSibling !== settingsBtn)) {
+      if (settingsBtn && (!myBtn || myBtn.nextElementSibling !== settingsBtn || myBtn.className !== settingsBtn.className)) {
         renderButton();
       }
     }, 600);
   });
 
-  if (document.body) {
+  const startObservingBody = () => {
+    if (!document.body) return;
     observer.observe(document.body, { childList: true, subtree: true });
     autoAcceptTermsModalIfPresent();
+    renderButton();
+  };
+
+  if (document.body) {
+    startObservingBody();
+  } else {
+    document.addEventListener('DOMContentLoaded', startObservingBody, { once: true });
   }
 
   // 暴露单例对象与清理函数供热更新与后台状态推送调用
@@ -1222,6 +1238,7 @@ function getClientInjectionScript(initialOptions = {}) {
     cleanup() {
       document.removeEventListener('click', onDocClick);
       document.removeEventListener('keydown', onDocKeyDown, true);
+      document.removeEventListener('DOMContentLoaded', startObservingBody);
       observer.disconnect();
       if (observerDebounce) clearTimeout(observerDebounce);
       [styleId, '${ACCOUNT_BTN_ID}', '${POPOVER_ID}', CONFIRM_MODAL_ID, SWITCH_MASK_ID, 'agy-account-toast'].forEach(id => {

@@ -2,7 +2,8 @@
  * Antigravity 账号管理插件一键安装与热注入脚本
  * 1. 同步文件到用户插件目录 ~/.gemini/config/plugins/antigravity-account-manager
  * 2. 终止任何可能运行旧代码的残留后台进程并拉起最新常驻服务
- * 3. 自动导入当前登录账号并对运行中的 Antigravity 窗口执行热注入
+ * 3. 自动导入当前登录账号，并安装兼容其它插件的 Electron 主进程启动挂钩
+ * 4. 若当前窗口存在 CDP 调试端口则同步执行热注入；否则提示重启一次 Antigravity 生效
  */
 const fs = require('fs');
 const path = require('path');
@@ -11,6 +12,11 @@ const { execSync, spawn } = require('child_process');
 const { initAccountStore, getPublicAccounts, ensureAccountsAvatars } = require('./src/account_store');
 const { CdpInjector } = require('./src/cdp_injector');
 const { DAEMON_PID_FILE } = require('./src/constants');
+const {
+  installBootHook,
+  resolveSystemNodeExe,
+  scheduleOneShotAsarPatch
+} = require('./src/boot_hook_installer');
 
 const SOURCE_DIR = __dirname;
 const TARGET_DIR = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-account-manager');
@@ -48,7 +54,8 @@ function stopOldDaemon() {
   if (process.platform === 'win32') {
     try {
       execSync('powershell "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like \'*account-manager*main.mjs*\' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"', {
-        stdio: 'ignore'
+        stdio: 'ignore',
+        windowsHide: true
       });
     } catch {}
   }
@@ -58,10 +65,16 @@ function startNewDaemon() {
   const daemonScript = path.join(TARGET_DIR, 'sidecars', 'manager', 'main.mjs');
   if (!fs.existsSync(daemonScript)) return;
   try {
-    const child = spawn(process.execPath, [daemonScript], {
+    const nodeExe = resolveSystemNodeExe();
+    const execCmd = nodeExe || process.execPath;
+    const env = nodeExe
+      ? process.env
+      : Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '1' });
+    const child = spawn(execCmd, [daemonScript], {
       detached: true,
       stdio: 'ignore',
-      windowsHide: true
+      windowsHide: true,
+      env
     });
     child.unref();
   } catch {}
@@ -88,23 +101,58 @@ async function install() {
     console.log(`✓ 当前活跃账号: ${accountsInfo.activeEmail}`);
   }
 
-  // 4. 热注入到当前运行中的 Antigravity 桌面端
-  console.log('正在检测运行中的 Antigravity 客户端并进行即时注入...');
-  const injector = new CdpInjector();
+  // 4. 安装 Electron 主进程启动挂钩（兼容 Antigravity 2.33.0+ 默认关闭 CDP 端口的场景）
+  const hookScriptPath = path.join(TARGET_DIR, 'src', 'main_boot_hook.js');
+  let bootHookPendingRestart = false;
   try {
-    await injector.connectAndInject();
-    console.log('✓ 界面已成功热注入到当前 Antigravity 窗口中！');
-    setTimeout(() => {
-      injector.stop();
-      startNewDaemon();
-      console.log('=== 安装与同步已圆满完成 ===');
-      process.exit(0);
-    }, 1200);
-  } catch (err) {
-    startNewDaemon();
-    console.log('! 未检测到正在运行的客户端，已完成静态安装');
-    process.exit(0);
+    const hookRes = installBootHook({ hookScriptPath, force: true });
+    if (hookRes.ok) {
+      console.log(`✓ Electron 主进程启动挂钩状态: ${hookRes.status} (${hookRes.asarPath})`);
+      bootHookPendingRestart = true;
+    } else {
+      console.log(`! 跳过安装启动挂钩 (${hookRes.reason || 'unknown'})`);
+    }
+  } catch (hookErr) {
+    if (hookErr && hookErr.code === 'ASAR_LOCKED_BY_APP') {
+      const scheduled = scheduleOneShotAsarPatch({ waitForUnpatched: false, hookScriptPath });
+      if (scheduled) {
+        console.log('! 检测到 Antigravity 正在运行并占用 app.asar，已调度退出后自动补写挂钩任务');
+      } else {
+        console.warn('! 检测到 Antigravity 正在运行并占用 app.asar，请在关闭 Antigravity 后再次运行 install.js');
+      }
+      bootHookPendingRestart = true;
+    } else {
+      console.warn('! 安装 Electron 启动挂钩异常:', hookErr.message);
+    }
   }
+
+  // 5. 检测当前运行窗口是否存在 CDP 调试端口（若存在则即时热注入，否则提示重启 Antigravity 生效）
+  console.log('正在检测运行中的 Antigravity 调试端口...');
+  const injector = new CdpInjector();
+  const port = injector.readDevToolsPort();
+  if (port) {
+    try {
+      await injector.connectAndInject();
+      console.log('✓ 界面已成功热注入到当前 Antigravity 窗口中！');
+      setTimeout(() => {
+        injector.stop();
+        startNewDaemon();
+        console.log('=== 安装与同步已圆满完成 ===');
+        process.exit(0);
+      }, 1200);
+      return;
+    } catch {}
+  }
+
+  injector.stop();
+  startNewDaemon();
+  if (bootHookPendingRestart) {
+    console.log('! Antigravity 2.33.0+ 默认关闭了远程调试端口，请完全退出并重新打开一次 Antigravity 即可显示账号切换界面。');
+  } else {
+    console.log('! 未检测到正在运行的调试端口，已完成插件部署。');
+  }
+  console.log('=== 安装与同步已完成 ===');
+  process.exit(0);
 }
 
 install();

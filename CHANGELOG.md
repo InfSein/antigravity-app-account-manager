@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.1] - 2026-11-19
+
+### Fixed
+- 修复 Antigravity `2.33.0` 及以上版本默认关闭 `--remote-debugging-port` 并清理 `DevToolsActivePort` 后，插件无法连接渲染窗口、左下角账号切换按钮不显示的问题。
+- 新增 Electron 主进程启动挂钩方案（`src/boot_hook_installer.js` + `src/main_boot_hook.js`），直接适配 Antigravity `2.33.0+` 的 `BaseWindow` + `WebContentsView` 架构并通过控制台双向桥接（兼容 Electron 35+/44 单参数与旧版多参数 `console-message` 事件）加载与通信，同时保留 `DevToolsActivePort` CDP 注入通道兼容旧版本或显式开启调试端口的场景。
+- 启动挂钩兼容与 `zh-cn-ui` 等同类型主进程补丁共存（保留首行 128 字节标记，卸载时仅剥离本插件标记行，不破坏其它插件补丁），并在客户端更新或安装时提供 `before-quit` / `SessionStart` 自动修复与退出后安全补写机制。
+
+### Changed
+- 抽离公共前后端消息桥接服务（`src/bridge_handler.js`），统一 CDP 与主进程挂钩两条通道的账号读写、语言设置、静默检查更新及在线热更新逻辑。
+
 ## [1.1.0] - 2026-11-17
 
 ### Added

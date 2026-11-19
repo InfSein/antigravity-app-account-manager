@@ -32,7 +32,12 @@ const REPO_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}`;
 const DEVTOOLS_PORT_FILE = path.join(APPDATA_DIR, 'Antigravity', 'DevToolsActivePort');
 const APP_STORAGE_FILE = path.join(APPDATA_DIR, 'Antigravity', 'app_storage.json');
 const AGY_PROGRAM_DIR = path.join(LOCALAPPDATA_DIR, 'Programs', 'antigravity');
+const DEFAULT_ASAR_PATH = path.join(AGY_PROGRAM_DIR, 'resources', 'app.asar');
 const LANGUAGE_SERVER_EXE = path.join(AGY_PROGRAM_DIR, 'resources', 'bin', 'language_server.exe');
+
+// Electron 主进程启动挂钩与双向通信前缀
+const ASAR_HOOK_MARKER = '/*__AGY_ACCOUNT_MANAGER_BOOT_HOOK__*/';
+const CONSOLE_BRIDGE_PREFIX = '__AGY_ACCOUNT_BRIDGE__:';
 
 // Windows 凭据管理器常量
 const WIN_CRED_TARGET = 'gemini:antigravity';
@@ -84,7 +89,10 @@ module.exports = {
   DEVTOOLS_PORT_FILE,
   APP_STORAGE_FILE,
   AGY_PROGRAM_DIR,
+  DEFAULT_ASAR_PATH,
   LANGUAGE_SERVER_EXE,
+  ASAR_HOOK_MARKER,
+  CONSOLE_BRIDGE_PREFIX,
   WIN_CRED_TARGET,
   WIN_CRED_USER,
   GOOGLE_CLIENT_ID,

@@ -32,7 +32,8 @@ description: 管理、安装、更新与卸载 Antigravity Google 多账号切�
      rm -rf "$tmp"
      ```
    - 若你当前已经在克隆好的仓库根目录中，直接执行 `node install.js` 即可；若它是为了安装而临时克隆在用户当前工作区的目录，安装完成后务必帮用户清理该临时目录。
-2. `install.js` 会自动同步插件文件、停止旧后台守护进程、读取当前已登录账号、对运行中的 Antigravity 窗口执行热注入，并拉起新的后台守护进程。
+2. `install.js` 会自动同步插件文件、停止旧后台守护进程、读取当前已登录账号、向客户端 `resources/app.asar` 安装兼容其它插件的 Electron 主进程启动挂钩，并在调试端口可用时执行热注入，最后拉起新的后台守护进程。
+   - **重要提示**：Antigravity `2.33.0+` 默认关闭了调试端口；若客户端当时处于运行中或无调试端口，`install.js` 会在后台调度退出后自动补写挂钩（或完成写入后需关闭并重启一次 Antigravity 才能在窗口左下角看到账号按钮）。
 
 ---
 
@@ -77,7 +78,7 @@ description: 管理、安装、更新与卸载 Antigravity Google 多账号切�
   node "$HOME/.gemini/config/plugins/antigravity-account-manager/uninstall.js"
   ```
 
-`uninstall.js` 会自动停止后台守护进程、从运行中的 Antigravity 界面移除注入的按钮和弹窗 DOM，并删除插件安装目录。
+`uninstall.js` 会自动停止后台守护进程、从运行中的 Antigravity 界面移除注入的按钮和弹窗 DOM、仅剥离本插件在 `app.asar` 中的启动挂钩（保留其它插件如 `zh-cn-ui` 的补丁），并删除插件安装目录。
 
 ---
 

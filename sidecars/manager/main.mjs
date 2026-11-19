@@ -12,6 +12,11 @@ const require = createRequire(import.meta.url);
 
 const { CdpInjector } = require(path.join(__dirname, '..', '..', 'src', 'cdp_injector.js'));
 const { DAEMON_PID_FILE, AGY_CONFIG_DIR, LOG_FILE } = require(path.join(__dirname, '..', '..', 'src', 'constants.js'));
+const {
+  isBootHookInstalled,
+  installBootHook,
+  scheduleOneShotAsarPatch
+} = require(path.join(__dirname, '..', '..', 'src', 'boot_hook_installer.js'));
 
 function log(msg) {
   const str = `[${new Date().toISOString()}] [Daemon] ${msg}\n`;
@@ -33,6 +38,22 @@ try {
   fs.writeFileSync(DAEMON_PID_FILE, String(process.pid), 'utf8');
 } catch (e) {
   log(`记录 PID 失败: ${e.message}`);
+}
+
+// 启动时检查一次主进程挂钩是否因 Antigravity 更新而被覆盖，未挂载则自动修复或调度退出后补写
+const hookScriptPath = path.join(__dirname, '..', '..', 'src', 'main_boot_hook.js');
+try {
+  if (!isBootHookInstalled()) {
+    const res = installBootHook({ hookScriptPath, force: false });
+    log(`启动挂钩自检修复结果: ${res.status || res.reason}`);
+  }
+} catch (err) {
+  if (err && err.code === 'ASAR_LOCKED_BY_APP') {
+    const scheduled = scheduleOneShotAsarPatch({ waitForUnpatched: false, hookScriptPath });
+    log(`启动挂钩自检发现 app.asar 被占用，已调度退出后自动补写: ${scheduled}`);
+  } else {
+    log(`启动挂钩自检异常: ${err.message}`);
+  }
 }
 
 function cleanupPid() {
