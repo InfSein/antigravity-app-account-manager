@@ -1,6 +1,6 @@
 {
   "name": "antigravity-account-manager",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Antigravity 2.0 Google 账号多账号管理器与快速切换插件",
   "main": "sidecars/manager/main.mjs",
   "scripts": {

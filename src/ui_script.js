@@ -18,7 +18,7 @@ function getPackageVersion() {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
     if (pkg && pkg.version) return String(pkg.version);
   } catch {}
-  return '1.1.1';
+  return '1.1.2';
 }
 
 function getClientInjectionScript(initialOptions = {}) {
@@ -784,22 +784,65 @@ function getClientInjectionScript(initialOptions = {}) {
     syncOnboardingStorage(state.activeEmail);
   }
 
-  // 6. 渲染/更新左侧按钮（与下方设置按钮保持字号、图标占位与图文间距完全一致）
+  // 6. 解析设置按钮所属的竖向挂载容器与锚点（兼容 2.39.0+ WSL 横向行包裹与旧版直接子元素布局）
+  function isHorizontalFlexContainer(el) {
+    if (!el) return false;
+    try {
+      if (typeof window.getComputedStyle === 'function') {
+        const cs = window.getComputedStyle(el);
+        if (cs && (cs.display === 'flex' || cs.display === 'inline-flex')) {
+          return cs.flexDirection === 'row' || cs.flexDirection === 'row-reverse';
+        }
+      }
+    } catch (e) {}
+    const cls = typeof el.className === 'string' ? el.className.split(/\s+/) : [];
+    const hasFlex = (el.classList && (el.classList.contains('flex') || el.classList.contains('inline-flex'))) ||
+      cls.includes('flex') || cls.includes('inline-flex');
+    const isCol = (el.classList && (el.classList.contains('flex-col') || el.classList.contains('flex-col-reverse'))) ||
+      cls.includes('flex-col') || cls.includes('flex-col-reverse');
+    return hasFlex && !isCol;
+  }
+
+  function resolveMountTarget(settingsBtn) {
+    if (!settingsBtn || !settingsBtn.parentElement) return null;
+    let anchor = settingsBtn;
+    let container = settingsBtn.parentElement;
+    // 最多向上检查 3 层：跳过包裹设置按钮与 WSL 标签等的横向 flex 行容器，回到外层竖向容器独占一行
+    for (let depth = 0; depth < 3 && container && container.parentElement; depth++) {
+      if (container.parentElement === document.body || container.parentElement === document.documentElement) {
+        break;
+      }
+      if (!isHorizontalFlexContainer(container)) {
+        break;
+      }
+      anchor = container;
+      container = container.parentElement;
+    }
+    return { container, anchor };
+  }
+
+  // 渲染/更新左侧按钮（与下方设置按钮保持字号、图标占位与图文间距完全一致）
   function renderButton() {
     const settingsBtn = document.querySelector('${SETTINGS_BUTTON_SELECTOR}');
-    if (!settingsBtn || !settingsBtn.parentElement) return;
+    const mountTarget = resolveMountTarget(settingsBtn);
+    if (!mountTarget || !mountTarget.container) return;
+    const { container, anchor } = mountTarget;
 
     let btn = document.getElementById('${ACCOUNT_BTN_ID}');
     if (!btn) {
       btn = document.createElement('button');
       btn.id = '${ACCOUNT_BTN_ID}';
       btn.type = 'button';
-      settingsBtn.parentElement.insertBefore(btn, settingsBtn);
 
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         togglePopover();
       });
+    }
+
+    // 无论新建还是已存在，只要容器或相邻锚点发生变化都重新挂载到设置按钮正上方独立一行
+    if (btn.parentElement !== container || btn.nextElementSibling !== anchor) {
+      container.insertBefore(btn, anchor);
     }
 
     // 同步原生设置按钮类名，确保 gap、padding、height、配色与折叠状态一致
@@ -1204,8 +1247,18 @@ function getClientInjectionScript(initialOptions = {}) {
     observerDebounce = setTimeout(() => {
       observerDebounce = null;
       const settingsBtn = document.querySelector('${SETTINGS_BUTTON_SELECTOR}');
+      const mountTarget = resolveMountTarget(settingsBtn);
       const myBtn = document.getElementById('${ACCOUNT_BTN_ID}');
-      if (settingsBtn && (!myBtn || myBtn.nextElementSibling !== settingsBtn || myBtn.className !== settingsBtn.className)) {
+      if (
+        settingsBtn &&
+        mountTarget &&
+        (
+          !myBtn ||
+          myBtn.parentElement !== mountTarget.container ||
+          myBtn.nextElementSibling !== mountTarget.anchor ||
+          myBtn.className !== settingsBtn.className
+        )
+      ) {
         renderButton();
       }
     }, 600);

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.2] - 2026-12-10
+
+### Fixed
+- 修复 Antigravity `2.39.0` 及以上版本（开启 WSL 标签的侧边栏底部重构布局）中，因 `button[data-testid="settings-button"]` 被外层横向行容器（`flex items-center min-w-0`）包裹，导致账号切换按钮与设置按钮挤在同一行的问题。
+- 改进侧边栏挂载目标解析逻辑（`resolveMountTarget`）：自动识别并跳过包裹设置按钮的横向 flex 行容器，将账号切换按钮稳定挂载到外层竖向容器（`flex-col`）中并独占设置按钮正上方一行，同时兼容旧版及非 WSL 布局，并在按钮位置漂移时自动迁移纠正。
+- 同步修复 `MutationObserver` 锚点检测条件，避免在新版包裹结构下触发多余重绘。
+
 ## [1.1.1] - 2026-11-19
 
 ### Fixed

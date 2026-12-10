@@ -147,11 +147,11 @@ async function runTests() {
   // 测试 4: 更新器版本比对与代理 URL 解析
   try {
     assert(
-      getLocalVersion() === '1.1.1' &&
-      compareSemver('1.2.0', '1.1.1') === 1 &&
-      compareSemver('v1.1.1', '1.1.1') === 0 &&
-      compareSemver('1.1.0', '1.1.1') === -1 &&
-      compareSemver('1.1.1', '1.1.1-beta.1') === 1 &&
+      getLocalVersion() === '1.1.2' &&
+      compareSemver('1.2.0', '1.1.2') === 1 &&
+      compareSemver('v1.1.2', '1.1.2') === 0 &&
+      compareSemver('1.1.1', '1.1.2') === -1 &&
+      compareSemver('1.1.2', '1.1.2-beta.1') === 1 &&
       normalizeProxyUrl('127.0.0.1:7897') === 'http://127.0.0.1:7897/' &&
       normalizeProxyUrl('http=127.0.0.1:7890;https=127.0.0.1:7897') === 'http://127.0.0.1:7897/',
       'updater semver & proxy normalization'
@@ -165,13 +165,14 @@ async function runTests() {
   try {
     const script = getClientInjectionScript({
       lang: 'zh-CN',
-      updateInfo: { checked: true, hasUpdate: true, localVersion: '1.1.1', latestVersion: '1.2.0', isDismissed: false }
+      updateInfo: { checked: true, hasUpdate: true, localVersion: '1.1.2', latestVersion: '1.2.0', isDismissed: false }
     });
     new Function(script);
     assert(
       script.includes('agy-lang-dropdown') &&
       !script.includes('agy-lang-switch') &&
       !script.includes('truncate text-sm flex-1 text-left') &&
+      script.includes('resolveMountTarget') &&
       script.includes('__agyAccountConsoleBridgeEnabled') &&
       script.includes(CONSOLE_BRIDGE_PREFIX) &&
       script.includes('"ja"') &&
@@ -181,6 +182,162 @@ async function runTests() {
   } catch (e) {
     failed++;
     console.error('FAILED: ui_script', e.message);
+  }
+
+  // 测试 5.5: 验证 2.39.0+ 横向行包裹布局挂载、旧位置自愈迁移与旧版直接子元素兼容
+  try {
+    const createMockNode = (tag, className = '', computed = null) => {
+      const node = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        className,
+        textContent: '',
+        innerHTML: '',
+        style: {},
+        children: [],
+        parentElement: null,
+        _computed: computed,
+        get classList() {
+          const list = String(this.className || '').split(/\s+/).filter(Boolean);
+          return { contains: (c) => list.includes(c) };
+        },
+        get nextElementSibling() {
+          if (!this.parentElement) return null;
+          const idx = this.parentElement.children.indexOf(this);
+          return idx >= 0 && idx + 1 < this.parentElement.children.length
+            ? this.parentElement.children[idx + 1]
+            : null;
+        },
+        get lastElementChild() {
+          return this.children.length > 0 ? this.children[this.children.length - 1] : null;
+        },
+        appendChild(child) {
+          if (child.parentElement) {
+            const oldIdx = child.parentElement.children.indexOf(child);
+            if (oldIdx >= 0) child.parentElement.children.splice(oldIdx, 1);
+          }
+          child.parentElement = this;
+          this.children.push(child);
+          return child;
+        },
+        insertBefore(child, refNode) {
+          if (child.parentElement) {
+            const oldIdx = child.parentElement.children.indexOf(child);
+            if (oldIdx >= 0) child.parentElement.children.splice(oldIdx, 1);
+          }
+          child.parentElement = this;
+          const refIdx = refNode ? this.children.indexOf(refNode) : -1;
+          if (refIdx >= 0) this.children.splice(refIdx, 0, child);
+          else this.children.push(child);
+          return child;
+        },
+        remove() {
+          if (this.parentElement) {
+            const idx = this.parentElement.children.indexOf(this);
+            if (idx >= 0) this.parentElement.children.splice(idx, 1);
+            this.parentElement = null;
+          }
+        },
+        addEventListener() {},
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        getBoundingClientRect() { return { width: 16, height: 16, top: 100, left: 10 }; }
+      };
+      return node;
+    };
+
+    const runLayoutScenario = ({ wrapped }) => {
+      const body = createMockNode('body', '', { display: 'block', flexDirection: 'row' });
+      const sidebar = createMockNode('aside', 'flex flex-col', { display: 'flex', flexDirection: 'column' });
+      const footerCol = createMockNode('div', 'flex flex-col gap-px pt-2 px-2', { display: 'flex', flexDirection: 'column' });
+      const settingsBtn = createMockNode('button', 'flex-grow w-full justify-start gap-2 px-2.5 py-1.5', { display: 'inline-flex', flexDirection: 'row' });
+      body.appendChild(sidebar);
+      sidebar.appendChild(footerCol);
+
+      let rowWrap = null;
+      if (wrapped) {
+        rowWrap = createMockNode('div', 'flex items-center min-w-0', { display: 'flex', flexDirection: 'row' });
+        const wslLabel = createMockNode('span', 'shrink-0', { display: 'inline', flexDirection: 'row' });
+        rowWrap.appendChild(settingsBtn);
+        rowWrap.appendChild(wslLabel);
+        footerCol.appendChild(rowWrap);
+      } else {
+        footerCol.appendChild(settingsBtn);
+      }
+
+      const nodesById = new Map();
+      const timers = [];
+      const sandbox = {
+        window: {
+          __agyAccountConsoleBridgeEnabled: true,
+          getComputedStyle: (el) => (el && el._computed) || { display: 'block', flexDirection: 'row', fontSize: '14px', lineHeight: '20px', fontWeight: '400' }
+        },
+        document: {
+          documentElement: { tagName: 'HTML' },
+          head: createMockNode('head'),
+          body,
+          getElementById(id) {
+            return nodesById.get(id) || null;
+          },
+          querySelector(sel) {
+            return sel === 'button[data-testid="settings-button"]' ? settingsBtn : null;
+          },
+          querySelectorAll() { return []; },
+          createElement(tag) {
+            const el = createMockNode(tag);
+            let _id = '';
+            Object.defineProperty(el, 'id', {
+              get() { return _id; },
+              set(val) {
+                if (_id && nodesById.get(_id) === el) nodesById.delete(_id);
+                _id = val;
+                if (val) nodesById.set(val, el);
+              }
+            });
+            return el;
+          },
+          addEventListener() {},
+          removeEventListener() {}
+        },
+        MutationObserver: class { observe() {} disconnect() {} },
+        console: { log() {} },
+        setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); timers.push(t); return t; },
+        clearTimeout
+      };
+      sandbox.window.window = sandbox.window;
+      vm.runInNewContext(getClientInjectionScript({ lang: 'en' }), sandbox);
+      const btn = nodesById.get('agy-account-manager-btn');
+
+      // 测试按钮意外落入横向包裹层时，再次 renderButton 能否自动迁移回外层竖向容器
+      let healedAfterDrift = true;
+      if (wrapped && btn && rowWrap) {
+        rowWrap.insertBefore(btn, settingsBtn);
+        sandbox.window.__agyAccountManager.renderButton();
+        healedAfterDrift = btn.parentElement === footerCol && btn.nextElementSibling === rowWrap;
+      }
+
+      timers.forEach((t) => clearTimeout(t));
+      return { btn, footerCol, rowWrap, settingsBtn, healedAfterDrift };
+    };
+
+    const sWrapped = runLayoutScenario({ wrapped: true });
+    const sDirect = runLayoutScenario({ wrapped: false });
+    assert(
+      Boolean(
+        sWrapped.btn &&
+        sWrapped.btn.parentElement === sWrapped.footerCol &&
+        sWrapped.btn.nextElementSibling === sWrapped.rowWrap &&
+        sWrapped.healedAfterDrift &&
+        sDirect.btn &&
+        sDirect.btn.parentElement === sDirect.footerCol &&
+        sDirect.btn.nextElementSibling === sDirect.settingsBtn
+      ),
+      'ui_script mount target resolves above wrapped settings row and direct settings button'
+    );
+  } catch (e) {
+    failed++;
+    console.error('FAILED: ui_script mount layout', e.message);
   }
 
   // 测试 6: ASAR 启动挂钩安装、幂等性、与 zh-cn-ui 共存及无损卸载（隔离临时文件）
@@ -366,9 +523,15 @@ async function runTests() {
           const setIcon = settingsBtn.children[0];
           const btnTextCs = btnText ? getComputedStyle(btnText) : null;
           const setTextCs = setText ? getComputedStyle(setText) : null;
+          const nextEl = btn.nextElementSibling;
+          const isAboveSettings = Boolean(
+            nextEl === settingsBtn || (nextEl && typeof nextEl.contains === 'function' && nextEl.contains(settingsBtn))
+          );
+          const btnRect = btn.getBoundingClientRect();
+          const setRect = settingsBtn.getBoundingClientRect();
           return {
             btnExists: true,
-            isAboveSettings: btn.nextElementSibling === settingsBtn,
+            isAboveSettings: isAboveSettings && btnRect.bottom <= setRect.top + 2,
             btnFontSize: btnTextCs ? btnTextCs.fontSize : '',
             setFontSize: setTextCs ? setTextCs.fontSize : '',
             btnGap: getComputedStyle(btn).gap,
